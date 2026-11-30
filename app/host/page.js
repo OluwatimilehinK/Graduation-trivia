@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
 import {
   QUESTION_DURATION_MS,
@@ -22,6 +24,10 @@ export default function HostPage() {
   const [error, setError] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
   const tickRef = useRef(null);
+  const busyRef = useRef(false);
+  const autoRevealedRef = useRef(-1);
+  const gameRef = useRef(null);
+  gameRef.current = game;
 
   // Create game on mount
   useEffect(() => {
@@ -111,22 +117,46 @@ export default function HostPage() {
     return () => clearInterval(tickRef.current);
   }, [game?.status, game?.question_started_at]);
 
+  // Auto-reveal once time is up or everyone has answered, so players aren't
+  // left waiting on the host to click.
+  useEffect(() => {
+    if (!game || game.status !== "question" || !game.question_started_at) return;
+    const qIndex = game.current_question;
+    if (autoRevealedRef.current === qIndex) return;
+    const timeUp =
+      Date.now() - new Date(game.question_started_at).getTime() >= QUESTION_DURATION_MS;
+    const answered = answersForCurrent.filter((a) => a.question_index === qIndex).length;
+    const everyoneAnswered = players.length > 0 && answered >= players.length;
+    if (!timeUp && !everyoneAnswered) return;
+    autoRevealedRef.current = qIndex;
+    // Short pause so the last answer registers before the reveal.
+    setTimeout(() => {
+      const g = gameRef.current;
+      if (g?.status === "question" && g.current_question === qIndex) nextStep();
+    }, 1200);
+  }, [game, timeLeft, answersForCurrent, players.length]);
+
   async function startGame() {
     await advanceTo(0);
   }
 
   async function nextStep() {
-    if (!game) return;
-    if (game.status === "question") {
-      await scoreCurrentQuestion();
-      await supabase.from("games").update({ status: "reveal" }).eq("id", game.id);
-    } else if (game.status === "reveal") {
-      const next = game.current_question + 1;
-      if (next >= QUESTIONS_PER_GAME) {
-        await supabase.from("games").update({ status: "finished" }).eq("id", game.id);
-      } else {
-        await advanceTo(next);
+    if (!game || busyRef.current) return;
+    busyRef.current = true;
+    try {
+      if (game.status === "question") {
+        await scoreCurrentQuestion();
+        await supabase.from("games").update({ status: "reveal" }).eq("id", game.id);
+      } else if (game.status === "reveal") {
+        const next = game.current_question + 1;
+        if (next >= QUESTIONS_PER_GAME) {
+          await supabase.from("games").update({ status: "finished" }).eq("id", game.id);
+        } else {
+          await advanceTo(next);
+        }
       }
+    } finally {
+      busyRef.current = false;
     }
   }
 
@@ -145,32 +175,50 @@ export default function HostPage() {
     const q = getQuestion(game);
     if (!q) return;
     const startedAt = new Date(game.question_started_at).getTime();
-    const relevant = answersForCurrent.filter(
-      (a) => a.question_index === game.current_question
+
+    // Read this round's answers straight from the database so a just-submitted
+    // answer isn't missed because the realtime update hasn't arrived yet.
+    const { data: roundAnswers } = await supabase
+      .from("answers")
+      .select("*")
+      .eq("game_id", game.id)
+      .eq("question_index", game.current_question);
+    if (!roundAnswers?.length) return;
+
+    await Promise.all(
+      roundAnswers.map((a) => {
+        const elapsed = new Date(a.created_at).getTime() - startedAt;
+        const isCorrect = a.answer_index === q.correctIndex;
+        const points = isCorrect
+          ? Math.max(
+              500,
+              Math.round(1000 - (Math.min(elapsed, QUESTION_DURATION_MS) / QUESTION_DURATION_MS) * 500)
+            )
+          : 0;
+        return supabase
+          .from("answers")
+          .update({ is_correct: isCorrect, points })
+          .eq("id", a.id);
+      })
     );
-    for (const a of relevant) {
-      const elapsed = new Date(a.created_at).getTime() - startedAt;
-      const isCorrect = a.answer_index === q.correctIndex;
-      const points = isCorrect
-        ? Math.max(
-            500,
-            Math.round(1000 - (Math.min(elapsed, QUESTION_DURATION_MS) / QUESTION_DURATION_MS) * 500)
-          )
-        : 0;
-      await supabase
-        .from("answers")
-        .update({ is_correct: isCorrect, points })
-        .eq("id", a.id);
-      if (points > 0) {
-        const player = players.find((p) => p.id === a.player_id);
-        if (player) {
-          await supabase
-            .from("players")
-            .update({ score: player.score + points })
-            .eq("id", a.player_id);
-        }
-      }
-    }
+
+    // Recompute each affected player's score as the sum of all their answer
+    // points. This never relies on a possibly stale score and is safe to run
+    // twice (it won't double-count).
+    const playerIds = [...new Set(roundAnswers.map((a) => a.player_id))];
+    const { data: allAnswers } = await supabase
+      .from("answers")
+      .select("player_id, points")
+      .eq("game_id", game.id)
+      .in("player_id", playerIds);
+    const totals = Object.fromEntries(playerIds.map((id) => [id, 0]));
+    for (const a of allAnswers || []) totals[a.player_id] += a.points || 0;
+
+    await Promise.all(
+      playerIds.map((id) =>
+        supabase.from("players").update({ score: totals[id] }).eq("id", id)
+      )
+    );
   }
 
   if (error) {
@@ -231,18 +279,31 @@ export default function HostPage() {
 }
 
 function Lobby({ game, players, onStart }) {
-  const joinUrl = typeof window !== "undefined" ? `${window.location.origin}/play` : "";
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const joinUrl = `${origin}/play`;
+  // Scanning this opens the join page with the code already filled in.
+  const qrUrl = `${origin}/play?code=${game.code}`;
   return (
     <div className="flex-1 flex flex-col items-center justify-center text-center gap-8">
-      <div>
-        <p className="text-indigo-200 mb-1">Join at</p>
-        <p className="text-2xl font-mono font-semibold break-all">{joinUrl}</p>
-      </div>
-      <div>
-        <p className="text-indigo-200 mb-2">with code</p>
-        <p className="text-7xl md:text-9xl font-bold tracking-widest font-mono bg-white/10 px-8 py-4 rounded-2xl">
-          {game.code}
-        </p>
+      <div className="flex flex-col md:flex-row items-center gap-8 md:gap-12">
+        <div className="flex flex-col items-center gap-3">
+          <div className="bg-white p-4 rounded-2xl shadow-lg">
+            <QRCodeSVG value={qrUrl} size={220} level="M" />
+          </div>
+          <p className="text-indigo-100 font-semibold">Scan to join</p>
+        </div>
+        <div className="flex flex-col items-center gap-6">
+          <div>
+            <p className="text-indigo-200 mb-1">or go to</p>
+            <p className="text-2xl font-mono font-semibold break-all">{joinUrl}</p>
+          </div>
+          <div>
+            <p className="text-indigo-200 mb-2">and enter code</p>
+            <p className="text-6xl md:text-8xl font-bold tracking-widest font-mono bg-white/10 px-8 py-4 rounded-2xl">
+              {game.code}
+            </p>
+          </div>
+        </div>
       </div>
       <div>
         <p className="text-2xl mb-3">{players.length} player{players.length === 1 ? "" : "s"} joined</p>
@@ -291,7 +352,7 @@ function QuestionView({ game, q, timeLeft, answeredCount, playerCount, onNext })
         onClick={onNext}
         className="mt-auto self-end bg-white text-indigo-700 font-bold px-6 py-3 rounded-xl shadow"
       >
-        Reveal answer
+        Reveal now
       </button>
     </div>
   );
@@ -361,7 +422,22 @@ function FinalView({ players }) {
           </div>
         ))}
       </div>
-      <p className="text-indigo-100 mt-6">🎓 Congratulations, graduates! 🎓</p>
+      <p className="text-indigo-100 mt-6">🏆 Thanks for playing Brain Battle! 🏆</p>
+      <div className="flex flex-col sm:flex-row gap-3 w-full max-w-md mt-2">
+        <button
+          // Full reload so a fresh game (and code) is created.
+          onClick={() => window.location.assign("/host")}
+          className="flex-1 bg-white text-indigo-700 font-bold text-lg py-3 rounded-xl shadow-lg hover:scale-[1.02] transition"
+        >
+          Host a new game
+        </button>
+        <Link
+          href="/"
+          className="flex-1 bg-indigo-900/40 border border-white/30 text-white font-semibold text-lg py-3 rounded-xl hover:bg-indigo-900/60 transition"
+        >
+          Back to home
+        </Link>
+      </div>
     </div>
   );
 }

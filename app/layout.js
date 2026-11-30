@@ -12,8 +12,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata = {
-  title: "Graduation Trivia",
-  description: "Live trivia game for the graduation",
+  title: "Brain Battle",
+  description: "A live trivia game you play on your phone",
 };
 
 export default function RootLayout({ children }) {

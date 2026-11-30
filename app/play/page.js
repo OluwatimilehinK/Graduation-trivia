@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
@@ -10,6 +10,21 @@ export default function JoinPage() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const codeInputRef = useRef(null);
+  const nameInputRef = useRef(null);
+
+  // Prefill the code from a QR link like /play?code=ABC123, then jump to the
+  // name field. (Read from window directly so this page can stay static.)
+  useEffect(() => {
+    const fromLink = new URLSearchParams(window.location.search).get("code");
+    const cleaned = (fromLink || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+    if (cleaned) {
+      setCode(cleaned);
+      nameInputRef.current?.focus();
+    } else {
+      codeInputRef.current?.focus();
+    }
+  }, []);
 
   async function join(e) {
     e.preventDefault();
@@ -57,7 +72,7 @@ export default function JoinPage() {
       <form onSubmit={join} className="w-full max-w-sm space-y-4">
         <h1 className="text-3xl font-bold text-center mb-6">Join a game</h1>
         <input
-          autoFocus
+          ref={codeInputRef}
           inputMode="text"
           autoCapitalize="characters"
           autoCorrect="off"
@@ -69,6 +84,7 @@ export default function JoinPage() {
           className="w-full text-center text-3xl font-mono tracking-widest bg-white text-indigo-900 px-4 py-4 rounded-2xl outline-none"
         />
         <input
+          ref={nameInputRef}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Your name"

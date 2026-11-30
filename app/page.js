@@ -5,8 +5,8 @@ export default function Home() {
     <main className="flex-1 flex items-center justify-center p-6 bg-gradient-to-br from-indigo-600 to-purple-700 text-white">
       <div className="max-w-md w-full text-center space-y-8">
         <div>
-          <h1 className="text-5xl font-bold mb-2">Graduation Trivia</h1>
-          <p className="text-indigo-100">Live game. Play on your phone.</p>
+          <h1 className="text-5xl font-bold mb-2">🧠 Brain Battle</h1>
+          <p className="text-indigo-100">Live trivia. Play on your phone. Beat the clock.</p>
         </div>
         <div className="space-y-3">
           <Link

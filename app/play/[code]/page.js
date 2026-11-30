@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { QUESTION_DURATION_MS, getQuestion } from "@/lib/questions";
@@ -181,15 +182,57 @@ export default function PlayPage() {
       )}
 
       {game.status === "finished" && (
-        <div className="flex-1 flex items-center justify-center text-center">
-          <div>
-            <p className="text-3xl font-bold mb-3">Game over!</p>
-            <p className="text-5xl font-bold">{me.score} pts</p>
-            <p className="text-indigo-100 mt-4">Check the host screen for the leaderboard 🎓</p>
-          </div>
-        </div>
+        <FinalScreen gameId={game.id} me={me} />
       )}
     </main>
+  );
+}
+
+function FinalScreen({ gameId, me }) {
+  const [rank, setRank] = useState(null);
+  const [total, setTotal] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase
+        .from("players")
+        .select("id, score")
+        .eq("game_id", gameId)
+        .order("score", { ascending: false });
+      if (!data) return;
+      // Players with the same score share a rank.
+      setRank(data.filter((p) => p.score > me.score).length + 1);
+      setTotal(data.length);
+    })();
+  }, [gameId, me.score]);
+
+  const medal = rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : "🧠";
+
+  return (
+    <div className="flex-1 flex items-center justify-center text-center">
+      <div className="space-y-6 w-full max-w-sm">
+        <p className="text-3xl font-bold">Game over!</p>
+        <div>
+          <p className="text-6xl mb-2">{medal}</p>
+          {rank && (
+            <p className="text-2xl font-semibold">
+              You placed #{rank} of {total}
+            </p>
+          )}
+        </div>
+        <div className="pt-6 border-t border-white/20">
+          <p className="text-indigo-200 text-sm uppercase tracking-wide">Final score</p>
+          <p className="text-5xl font-bold mt-1">{me.score}</p>
+        </div>
+        <p className="text-indigo-100">Check the host screen for the full leaderboard</p>
+        <Link
+          href="/"
+          className="block w-full bg-white text-indigo-700 font-bold text-xl py-4 rounded-2xl shadow-lg active:scale-95 transition"
+        >
+          Back to home
+        </Link>
+      </div>
+    </div>
   );
 }
 
@@ -227,17 +270,42 @@ function RevealFeedback({ revealAnswer, totalScore }) {
   );
 }
 
+const OPTION_COLORS = ["bg-red-500", "bg-blue-500", "bg-yellow-500", "bg-green-600"];
+
+function WaitingDots() {
+  return (
+    <span className="inline-flex gap-1 ml-1 align-middle">
+      {[0, 150, 300].map((d) => (
+        <span
+          key={d}
+          className="w-1.5 h-1.5 rounded-full bg-indigo-100 animate-bounce"
+          style={{ animationDelay: `${d}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
-  const colors = ["bg-red-500", "bg-blue-500", "bg-yellow-500", "bg-green-600"];
+  const colors = OPTION_COLORS;
   const seconds = Math.ceil(timeLeft / 1000);
   const expired = timeLeft === 0;
 
   if (myAnswer !== null) {
     return (
       <div className="flex-1 flex items-center justify-center text-center">
-        <div>
-          <p className="text-2xl font-semibold mb-2">Answer locked in!</p>
-          <p className="text-indigo-100">Waiting for everyone else...</p>
+        <div className="space-y-6 w-full max-w-sm">
+          <p className="text-2xl font-semibold">Answer locked in!</p>
+          <div>
+            <p className="text-indigo-200 text-sm uppercase tracking-wide mb-2">You picked</p>
+            <div className={`${colors[myAnswer]} font-bold text-xl rounded-2xl p-4 shadow-lg`}>
+              {q.options[myAnswer]}
+            </div>
+          </div>
+          <p className="text-indigo-100">
+            Waiting for the answer to be revealed
+            <WaitingDots />
+          </p>
         </div>
       </div>
     );
@@ -246,7 +314,13 @@ function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
   if (expired) {
     return (
       <div className="flex-1 flex items-center justify-center text-center">
-        <p className="text-xl text-indigo-100">Time's up!</p>
+        <div className="space-y-3">
+          <p className="text-4xl font-bold">⏰ Time's up!</p>
+          <p className="text-indigo-100">
+            Hang tight, the answer is coming up
+            <WaitingDots />
+          </p>
+        </div>
       </div>
     );
   }
