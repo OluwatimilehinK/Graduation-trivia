@@ -7,6 +7,7 @@ import { supabase } from "@/lib/supabase";
 import {
   QUESTION_DURATION_MS,
   QUESTIONS_PER_GAME,
+  REVEAL_DURATION_MS,
   getQuestion,
 } from "@/lib/questions";
 
@@ -26,6 +27,10 @@ export default function HostPage() {
   const tickRef = useRef(null);
   const busyRef = useRef(false);
   const autoRevealedRef = useRef(-1);
+  const autoAdvancedRef = useRef(-1);
+  // Auto-play: the game reveals and moves on by itself, so the host can play
+  // on their phone too.
+  const [autoPlay, setAutoPlay] = useState(true);
   const gameRef = useRef(null);
   gameRef.current = game;
 
@@ -135,6 +140,19 @@ export default function HostPage() {
       if (g?.status === "question" && g.current_question === qIndex) nextStep();
     }, 1200);
   }, [game, timeLeft, answersForCurrent, players.length]);
+
+  // Auto-play: after the reveal has been up for a few seconds, move on to the
+  // next question (or the final results after the last one).
+  useEffect(() => {
+    if (!autoPlay || !game || game.status !== "reveal") return;
+    const qIndex = game.current_question;
+    if (autoAdvancedRef.current === qIndex) return;
+    autoAdvancedRef.current = qIndex;
+    setTimeout(() => {
+      const g = gameRef.current;
+      if (g?.status === "reveal" && g.current_question === qIndex) nextStep();
+    }, REVEAL_DURATION_MS);
+  }, [autoPlay, game?.status, game?.current_question]);
 
   async function startGame() {
     await advanceTo(0);
@@ -249,7 +267,13 @@ export default function HostPage() {
     <main className="flex-1 flex flex-col p-6 bg-gradient-to-br from-indigo-600 to-purple-700 text-white">
       <div className="max-w-4xl w-full mx-auto flex-1 flex flex-col gap-6">
         {game.status === "lobby" && (
-          <Lobby game={game} players={players} onStart={startGame} />
+          <Lobby
+            game={game}
+            players={players}
+            onStart={startGame}
+            autoPlay={autoPlay}
+            setAutoPlay={setAutoPlay}
+          />
         )}
 
         {game.status === "question" && currentQ && (
@@ -268,6 +292,8 @@ export default function HostPage() {
             q={currentQ}
             players={players}
             isLast={game.current_question === QUESTIONS_PER_GAME - 1}
+            autoPlay={autoPlay}
+            revealKey={game.current_question}
             onNext={nextStep}
           />
         )}
@@ -278,7 +304,7 @@ export default function HostPage() {
   );
 }
 
-function Lobby({ game, players, onStart }) {
+function Lobby({ game, players, onStart, autoPlay, setAutoPlay }) {
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const joinUrl = `${origin}/play`;
   // Scanning this opens the join page with the code already filled in.
@@ -314,6 +340,31 @@ function Lobby({ game, players, onStart }) {
             </span>
           ))}
         </div>
+      </div>
+      <div className="flex flex-col items-center gap-2">
+        <label className="flex items-center gap-3 cursor-pointer select-none">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoPlay}
+            onClick={() => setAutoPlay(!autoPlay)}
+            className={`relative w-14 h-8 rounded-full transition ${
+              autoPlay ? "bg-green-400" : "bg-white/30"
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow transition-transform ${
+                autoPlay ? "translate-x-6" : ""
+              }`}
+            />
+          </button>
+          <span className="text-lg font-semibold">Auto-play</span>
+        </label>
+        <p className="text-indigo-100 text-sm max-w-md">
+          {autoPlay
+            ? "Questions reveal and move on by themselves. Want to play too? Scan the QR code with your phone."
+            : "You'll click to move to each next question."}
+        </p>
       </div>
       <button
         onClick={onStart}
@@ -358,8 +409,21 @@ function QuestionView({ game, q, timeLeft, answeredCount, playerCount, onNext })
   );
 }
 
-function RevealView({ q, players, isLast, onNext }) {
+function RevealView({ q, players, isLast, autoPlay, revealKey, onNext }) {
   const top = [...players].sort((a, b) => b.score - a.score).slice(0, 5);
+  const [secondsLeft, setSecondsLeft] = useState(Math.ceil(REVEAL_DURATION_MS / 1000));
+
+  // Countdown shown during auto-play; restarts for each new reveal.
+  useEffect(() => {
+    if (!autoPlay) return;
+    const endsAt = Date.now() + REVEAL_DURATION_MS;
+    const tick = () =>
+      setSecondsLeft(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [autoPlay, revealKey]);
+
   return (
     <div className="flex-1 flex flex-col gap-6">
       <h2 className="text-2xl md:text-3xl font-semibold text-center">{q.q}</h2>
@@ -388,12 +452,21 @@ function RevealView({ q, players, isLast, onNext }) {
           ))}
         </ol>
       </div>
-      <button
-        onClick={onNext}
-        className="self-end bg-white text-indigo-700 font-bold px-6 py-3 rounded-xl shadow"
-      >
-        {isLast ? "See final results" : "Next question"}
-      </button>
+      <div className="self-end flex items-center gap-4">
+        {autoPlay && (
+          <span className="text-indigo-100">
+            {isLast ? "Final results" : "Next question"} in {secondsLeft}s
+          </span>
+        )}
+        <button
+          onClick={onNext}
+          className={autoPlay
+            ? "bg-white/15 border border-white/30 text-white font-semibold px-5 py-2 rounded-xl hover:bg-white/25"
+            : "bg-white text-indigo-700 font-bold px-6 py-3 rounded-xl shadow"}
+        >
+          {autoPlay ? "Skip" : isLast ? "See final results" : "Next question"}
+        </button>
+      </div>
     </div>
   );
 }

@@ -189,22 +189,31 @@ export default function PlayPage() {
 }
 
 function FinalScreen({ gameId, me }) {
-  const [rank, setRank] = useState(null);
-  const [total, setTotal] = useState(null);
+  const [ranked, setRanked] = useState(null);
 
   useEffect(() => {
     (async () => {
       const { data } = await supabase
         .from("players")
-        .select("id, score")
+        .select("id, name, score")
         .eq("game_id", gameId)
         .order("score", { ascending: false });
       if (!data) return;
       // Players with the same score share a rank.
-      setRank(data.filter((p) => p.score > me.score).length + 1);
-      setTotal(data.length);
+      setRanked(
+        data.map((p) => ({
+          ...p,
+          rank: data.filter((o) => o.score > p.score).length + 1,
+        }))
+      );
     })();
   }, [gameId, me.score]);
+
+  const mine = ranked?.find((p) => p.id === me.id);
+  const rank = mine?.rank ?? null;
+  const total = ranked?.length ?? null;
+  const top = ranked?.slice(0, 10) ?? [];
+  const meOutsideTop = mine && !top.some((p) => p.id === me.id);
 
   const medal = rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : "🧠";
 
@@ -224,7 +233,24 @@ function FinalScreen({ gameId, me }) {
           <p className="text-indigo-200 text-sm uppercase tracking-wide">Final score</p>
           <p className="text-5xl font-bold mt-1">{me.score}</p>
         </div>
-        <p className="text-indigo-100">Check the host screen for the full leaderboard</p>
+        {top.length > 0 && (
+          <div className="bg-white/10 rounded-2xl p-4 text-left">
+            <h3 className="text-sm uppercase tracking-wide text-indigo-200 mb-3 text-center">
+              Leaderboard
+            </h3>
+            <ol className="space-y-1.5">
+              {top.map((p) => (
+                <LeaderRow key={p.id} p={p} isMe={p.id === me.id} />
+              ))}
+              {meOutsideTop && (
+                <>
+                  <li className="text-center text-indigo-200 leading-none">⋯</li>
+                  <LeaderRow p={mine} isMe />
+                </>
+              )}
+            </ol>
+          </div>
+        )}
         <Link
           href="/"
           className="block w-full bg-white text-indigo-700 font-bold text-xl py-4 rounded-2xl shadow-lg active:scale-95 transition"
@@ -233,6 +259,22 @@ function FinalScreen({ gameId, me }) {
         </Link>
       </div>
     </div>
+  );
+}
+
+function LeaderRow({ p, isMe }) {
+  return (
+    <li
+      className={`flex justify-between px-3 py-2 rounded-lg ${
+        isMe ? "bg-white text-indigo-800 font-bold" : "bg-white/10"
+      }`}
+    >
+      <span className="truncate">
+        {p.rank}. {p.name}
+        {isMe && " (you)"}
+      </span>
+      <span className="font-mono ml-3">{p.score}</span>
+    </li>
   );
 }
 
@@ -264,7 +306,10 @@ function RevealFeedback({ revealAnswer, totalScore }) {
           <p className="text-indigo-200 text-sm uppercase tracking-wide">Your total</p>
           <p className="text-5xl font-bold mt-1">{totalScore}</p>
         </div>
-        <p className="text-indigo-100 text-sm pt-2">Get ready for the next question...</p>
+        <p className="text-indigo-100 text-sm pt-2">
+          Next question coming up
+          <WaitingDots />
+        </p>
       </div>
     </div>
   );
