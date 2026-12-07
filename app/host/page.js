@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
+import { useGameDriver } from "@/lib/useGameDriver";
 import {
-  QUESTION_DURATION_MS,
   QUESTIONS_PER_GAME,
   REVEAL_DURATION_MS,
   getQuestion,
@@ -19,20 +20,21 @@ function makeCode() {
 }
 
 export default function HostPage() {
+  const router = useRouter();
   const [game, setGame] = useState(null);
-  const [players, setPlayers] = useState([]);
-  const [answersForCurrent, setAnswersForCurrent] = useState([]);
   const [error, setError] = useState(null);
-  const [timeLeft, setTimeLeft] = useState(0);
-  const tickRef = useRef(null);
-  const busyRef = useRef(false);
-  const autoRevealedRef = useRef(-1);
-  const autoAdvancedRef = useRef(-1);
-  // Auto-play: the game reveals and moves on by itself, so the host can play
-  // on their phone too.
+  // If the host types a name, they play along on this device with the same
+  // screens as everyone else, and the game runs itself.
+  const [hostName, setHostName] = useState("");
+  const [starting, setStarting] = useState(false);
+  // Auto-play: reveal and move on by themselves. Always on when the host plays.
   const [autoPlay, setAutoPlay] = useState(true);
-  const gameRef = useRef(null);
-  gameRef.current = game;
+  const hostPlays = hostName.trim().length > 0;
+
+  const { players, answeredCount, timeLeft, startGame, nextStep } = useGameDriver({
+    game,
+    autoPlay: autoPlay || hostPlays,
+  });
 
   // Create game on mount
   useEffect(() => {
@@ -53,197 +55,55 @@ export default function HostPage() {
     };
   }, []);
 
-  // Subscribe to players + answers + game updates
+  // Keep the game row up to date.
   useEffect(() => {
-    if (!game) return;
-
+    if (!game?.id) return;
     const channel = supabase
       .channel(`host-${game.id}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "players", filter: `game_id=eq.${game.id}` },
-        () => refreshPlayers()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "answers", filter: `game_id=eq.${game.id}` },
-        () => refreshAnswers()
-      )
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "games", filter: `id=eq.${game.id}` },
         (payload) => setGame(payload.new)
       )
       .subscribe();
-
-    refreshPlayers();
-    refreshAnswers();
-
     return () => {
       supabase.removeChannel(channel);
     };
-
-    async function refreshPlayers() {
-      const { data } = await supabase
-        .from("players")
-        .select("*")
-        .eq("game_id", game.id)
-        .order("score", { ascending: false });
-      setPlayers(data || []);
-    }
-    async function refreshAnswers() {
-      const { data } = await supabase
-        .from("answers")
-        .select("*")
-        .eq("game_id", game.id);
-      setAnswersForCurrent(data || []);
-    }
   }, [game?.id]);
 
-  // Countdown timer for active question
-  useEffect(() => {
-    if (!game || game.status !== "question" || !game.question_started_at) {
-      setTimeLeft(0);
-      return;
-    }
-    const startedAt = new Date(game.question_started_at).getTime();
-    const update = () => {
-      const remaining = Math.max(
-        0,
-        QUESTION_DURATION_MS - (Date.now() - startedAt)
-      );
-      setTimeLeft(remaining);
-      if (remaining === 0 && tickRef.current) {
-        clearInterval(tickRef.current);
-      }
-    };
-    update();
-    tickRef.current = setInterval(update, 200);
-    return () => clearInterval(tickRef.current);
-  }, [game?.status, game?.question_started_at]);
-
-  // Auto-reveal once time is up or everyone has answered, so players aren't
-  // left waiting on the host to click.
-  useEffect(() => {
-    if (!game || game.status !== "question" || !game.question_started_at) return;
-    const qIndex = game.current_question;
-    if (autoRevealedRef.current === qIndex) return;
-    const timeUp =
-      Date.now() - new Date(game.question_started_at).getTime() >= QUESTION_DURATION_MS;
-    const answered = answersForCurrent.filter((a) => a.question_index === qIndex).length;
-    const everyoneAnswered = players.length > 0 && answered >= players.length;
-    if (!timeUp && !everyoneAnswered) return;
-    autoRevealedRef.current = qIndex;
-    // Short pause so the last answer registers before the reveal.
-    setTimeout(() => {
-      const g = gameRef.current;
-      if (g?.status === "question" && g.current_question === qIndex) nextStep();
-    }, 1200);
-  }, [game, timeLeft, answersForCurrent, players.length]);
-
-  // Auto-play: after the reveal has been up for a few seconds, move on to the
-  // next question (or the final results after the last one).
-  useEffect(() => {
-    if (!autoPlay || !game || game.status !== "reveal") return;
-    const qIndex = game.current_question;
-    if (autoAdvancedRef.current === qIndex) return;
-    autoAdvancedRef.current = qIndex;
-    setTimeout(() => {
-      const g = gameRef.current;
-      if (g?.status === "reveal" && g.current_question === qIndex) nextStep();
-    }, REVEAL_DURATION_MS);
-  }, [autoPlay, game?.status, game?.current_question]);
-
-  async function startGame() {
-    await advanceTo(0);
-  }
-
-  async function nextStep() {
-    if (!game || busyRef.current) return;
-    busyRef.current = true;
+  async function handleStart() {
+    if (!game || starting) return;
+    setStarting(true);
     try {
-      if (game.status === "question") {
-        await scoreCurrentQuestion();
-        await supabase.from("games").update({ status: "reveal" }).eq("id", game.id);
-      } else if (game.status === "reveal") {
-        const next = game.current_question + 1;
-        if (next >= QUESTIONS_PER_GAME) {
-          await supabase.from("games").update({ status: "finished" }).eq("id", game.id);
-        } else {
-          await advanceTo(next);
-        }
+      const name = hostName.trim().slice(0, 20);
+      if (!name) {
+        await startGame();
+        return;
       }
+      // Host plays along: join as a player, then switch to the player screen,
+      // which keeps running the game for everyone (see useGameDriver).
+      const { data: player, error: playerErr } = await supabase
+        .from("players")
+        .insert({ game_id: game.id, name })
+        .select()
+        .single();
+      if (playerErr) throw playerErr;
+      sessionStorage.setItem(`player-${game.code}`, player.id);
+      sessionStorage.setItem(`host-${game.code}`, game.id);
+      await startGame();
+      router.push(`/play/${game.code}`);
+    } catch (err) {
+      setError(err.message);
     } finally {
-      busyRef.current = false;
+      setStarting(false);
     }
-  }
-
-  async function advanceTo(index) {
-    await supabase
-      .from("games")
-      .update({
-        status: "question",
-        current_question: index,
-        question_started_at: new Date().toISOString(),
-      })
-      .eq("id", game.id);
-  }
-
-  async function scoreCurrentQuestion() {
-    const q = getQuestion(game);
-    if (!q) return;
-    const startedAt = new Date(game.question_started_at).getTime();
-
-    // Read this round's answers straight from the database so a just-submitted
-    // answer isn't missed because the realtime update hasn't arrived yet.
-    const { data: roundAnswers } = await supabase
-      .from("answers")
-      .select("*")
-      .eq("game_id", game.id)
-      .eq("question_index", game.current_question);
-    if (!roundAnswers?.length) return;
-
-    await Promise.all(
-      roundAnswers.map((a) => {
-        const elapsed = new Date(a.created_at).getTime() - startedAt;
-        const isCorrect = a.answer_index === q.correctIndex;
-        const points = isCorrect
-          ? Math.max(
-              500,
-              Math.round(1000 - (Math.min(elapsed, QUESTION_DURATION_MS) / QUESTION_DURATION_MS) * 500)
-            )
-          : 0;
-        return supabase
-          .from("answers")
-          .update({ is_correct: isCorrect, points })
-          .eq("id", a.id);
-      })
-    );
-
-    // Recompute each affected player's score as the sum of all their answer
-    // points. This never relies on a possibly stale score and is safe to run
-    // twice (it won't double-count).
-    const playerIds = [...new Set(roundAnswers.map((a) => a.player_id))];
-    const { data: allAnswers } = await supabase
-      .from("answers")
-      .select("player_id, points")
-      .eq("game_id", game.id)
-      .in("player_id", playerIds);
-    const totals = Object.fromEntries(playerIds.map((id) => [id, 0]));
-    for (const a of allAnswers || []) totals[a.player_id] += a.points || 0;
-
-    await Promise.all(
-      playerIds.map((id) =>
-        supabase.from("players").update({ score: totals[id] }).eq("id", id)
-      )
-    );
   }
 
   if (error) {
     return (
       <main className="flex-1 flex items-center justify-center p-6 bg-red-50">
         <div className="max-w-md text-red-700">
-          <h2 className="font-bold text-lg mb-2">Could not create game</h2>
+          <h2 className="font-bold text-lg mb-2">Something went wrong</h2>
           <p className="text-sm">{error}</p>
         </div>
       </main>
@@ -259,9 +119,6 @@ export default function HostPage() {
   }
 
   const currentQ = getQuestion(game);
-  const answeredCount = answersForCurrent.filter(
-    (a) => a.question_index === game.current_question
-  ).length;
 
   return (
     <main className="flex-1 flex flex-col p-6 bg-gradient-to-br from-indigo-600 to-purple-700 text-white">
@@ -270,7 +127,10 @@ export default function HostPage() {
           <Lobby
             game={game}
             players={players}
-            onStart={startGame}
+            onStart={handleStart}
+            starting={starting}
+            hostName={hostName}
+            setHostName={setHostName}
             autoPlay={autoPlay}
             setAutoPlay={setAutoPlay}
           />
@@ -304,11 +164,22 @@ export default function HostPage() {
   );
 }
 
-function Lobby({ game, players, onStart, autoPlay, setAutoPlay }) {
+function Lobby({
+  game,
+  players,
+  onStart,
+  starting,
+  hostName,
+  setHostName,
+  autoPlay,
+  setAutoPlay,
+}) {
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const joinUrl = `${origin}/play`;
   // Scanning this opens the join page with the code already filled in.
   const qrUrl = `${origin}/play?code=${game.code}`;
+  const hostPlays = hostName.trim().length > 0;
+  const canStart = players.length > 0 || hostPlays;
   return (
     <div className="flex-1 flex flex-col items-center justify-center text-center gap-8">
       <div className="flex flex-col md:flex-row items-center gap-8 md:gap-12">
@@ -341,37 +212,51 @@ function Lobby({ game, players, onStart, autoPlay, setAutoPlay }) {
           ))}
         </div>
       </div>
-      <div className="flex flex-col items-center gap-2">
-        <label className="flex items-center gap-3 cursor-pointer select-none">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoPlay}
-            onClick={() => setAutoPlay(!autoPlay)}
-            className={`relative w-14 h-8 rounded-full transition ${
-              autoPlay ? "bg-green-400" : "bg-white/30"
-            }`}
-          >
-            <span
-              className={`absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow transition-transform ${
-                autoPlay ? "translate-x-6" : ""
-              }`}
-            />
-          </button>
-          <span className="text-lg font-semibold">Auto-play</span>
-        </label>
-        <p className="text-indigo-100 text-sm max-w-md">
-          {autoPlay
-            ? "Questions reveal and move on by themselves. Want to play too? Scan the QR code with your phone."
-            : "You'll click to move to each next question."}
+
+      <div className="w-full max-w-sm bg-white/10 rounded-2xl p-5 space-y-3">
+        <p className="font-semibold text-lg">Playing too?</p>
+        <input
+          value={hostName}
+          onChange={(e) => setHostName(e.target.value)}
+          placeholder="Your name"
+          maxLength={20}
+          className="w-full text-xl bg-white text-indigo-900 px-4 py-3 rounded-xl outline-none text-center"
+        />
+        <p className="text-indigo-100 text-sm">
+          {hostPlays
+            ? "You'll play on this screen like everyone else. The game runs itself."
+            : "Leave blank to just host and show the game on this screen."}
         </p>
+        {!hostPlays && (
+          <label className="flex items-center justify-center gap-3 cursor-pointer select-none pt-1">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoPlay}
+              onClick={() => setAutoPlay(!autoPlay)}
+              className={`relative w-12 h-7 rounded-full transition ${
+                autoPlay ? "bg-green-400" : "bg-white/30"
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  autoPlay ? "translate-x-5" : ""
+                }`}
+              />
+            </button>
+            <span className="font-semibold">
+              Auto-play {autoPlay ? "on" : "off"}
+            </span>
+          </label>
+        )}
       </div>
+
       <button
         onClick={onStart}
-        disabled={players.length === 0}
+        disabled={!canStart || starting}
         className="bg-white text-indigo-700 font-bold text-xl px-10 py-4 rounded-2xl shadow-lg hover:scale-[1.02] transition disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        Start game
+        {starting ? "Starting..." : hostPlays ? "Start & play" : "Start game"}
       </button>
     </div>
   );

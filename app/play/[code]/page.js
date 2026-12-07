@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { QUESTION_DURATION_MS, getQuestion } from "@/lib/questions";
+import { useGameDriver } from "@/lib/useGameDriver";
 
 export default function PlayPage() {
   const router = useRouter();
@@ -18,6 +19,11 @@ export default function PlayPage() {
   const [revealAnswer, setRevealAnswer] = useState(null);
   const [error, setError] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
+  // True when this browser created the game and is playing along. It then
+  // also runs the game for everyone, in auto-play.
+  const [isHost, setIsHost] = useState(false);
+
+  useGameDriver({ game, enabled: isHost, autoPlay: true });
 
   // Resolve player + initial game from code
   useEffect(() => {
@@ -27,6 +33,7 @@ export default function PlayPage() {
       return;
     }
     setPlayerId(stored);
+    setIsHost(Boolean(sessionStorage.getItem(`host-${code}`)));
     (async () => {
       const { data: g, error: gErr } = await supabase
         .from("games")
