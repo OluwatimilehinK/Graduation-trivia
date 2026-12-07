@@ -4,7 +4,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { QUESTION_DURATION_MS, getQuestion } from "@/lib/questions";
+import {
+  QUESTION_DURATION_MS,
+  QUESTIONS_PER_GAME,
+  clampQuestionCount,
+  getQuestion,
+} from "@/lib/questions";
 import { useGameDriver } from "@/lib/useGameDriver";
 
 export default function PlayPage() {
@@ -22,8 +27,9 @@ export default function PlayPage() {
   // True when this browser created the game and is playing along. It then
   // also runs the game for everyone, in auto-play.
   const [isHost, setIsHost] = useState(false);
+  const [numQuestions, setNumQuestions] = useState(QUESTIONS_PER_GAME);
 
-  useGameDriver({ game, enabled: isHost, autoPlay: true });
+  useGameDriver({ game, enabled: isHost, autoPlay: true, numQuestions });
 
   // Resolve player + initial game from code
   useEffect(() => {
@@ -33,6 +39,8 @@ export default function PlayPage() {
       return;
     }
     setPlayerId(stored);
+    const savedCount = sessionStorage.getItem(`count-${code}`);
+    if (savedCount) setNumQuestions(clampQuestionCount(savedCount));
     setIsHost(Boolean(sessionStorage.getItem(`host-${code}`)));
     (async () => {
       const { data: g, error: gErr } = await supabase
@@ -143,15 +151,15 @@ export default function PlayPage() {
 
   if (error) {
     return (
-      <main className="flex-1 flex items-center justify-center p-6 bg-red-50">
-        <p className="text-red-700">{error}</p>
+      <main className="flex-1 flex items-center justify-center p-6 stage">
+        <p className="text-red-200 panel rounded-2xl p-6">{error}</p>
       </main>
     );
   }
 
   if (!game || !me) {
     return (
-      <main className="flex-1 flex items-center justify-center p-6 bg-indigo-700 text-white">
+      <main className="flex-1 flex items-center justify-center p-6 stage">
         <p>Loading...</p>
       </main>
     );
@@ -160,7 +168,7 @@ export default function PlayPage() {
   const currentQ = getQuestion(game);
 
   return (
-    <main className="flex-1 flex flex-col p-4 bg-gradient-to-br from-indigo-600 to-purple-700 text-white">
+    <main className="flex-1 flex flex-col p-4 stage-plain">
       <header className="flex justify-between items-center mb-4">
         <span className="font-semibold text-lg">{me.name}</span>
         <span className="font-mono text-xl bg-white/15 px-3 py-1 rounded-full">{me.score} pts</span>
@@ -170,7 +178,7 @@ export default function PlayPage() {
         <div className="flex-1 flex items-center justify-center text-center">
           <div>
             <p className="text-2xl font-semibold mb-2">You're in!</p>
-            <p className="text-indigo-100">Waiting for the host to start the game...</p>
+            <p className="text-white/80">Waiting for the host to start the game...</p>
           </div>
         </div>
       )}
@@ -237,12 +245,12 @@ function FinalScreen({ gameId, me }) {
           )}
         </div>
         <div className="pt-6 border-t border-white/20">
-          <p className="text-indigo-200 text-sm uppercase tracking-wide">Final score</p>
+          <p className="text-white/70 text-sm uppercase tracking-wide">Final score</p>
           <p className="text-5xl font-bold mt-1">{me.score}</p>
         </div>
         {top.length > 0 && (
           <div className="bg-white/10 rounded-2xl p-4 text-left">
-            <h3 className="text-sm uppercase tracking-wide text-indigo-200 mb-3 text-center">
+            <h3 className="text-sm uppercase tracking-wide text-white/70 mb-3 text-center">
               Leaderboard
             </h3>
             <ol className="space-y-1.5">
@@ -251,7 +259,7 @@ function FinalScreen({ gameId, me }) {
               ))}
               {meOutsideTop && (
                 <>
-                  <li className="text-center text-indigo-200 leading-none">⋯</li>
+                  <li className="text-center text-white/70 leading-none">⋯</li>
                   <LeaderRow p={mine} isMe />
                 </>
               )}
@@ -260,7 +268,7 @@ function FinalScreen({ gameId, me }) {
         )}
         <Link
           href="/"
-          className="block w-full bg-white text-indigo-700 font-bold text-xl py-4 rounded-2xl shadow-lg active:scale-95 transition"
+          className="block w-full btn-primary font-display font-semibold text-xl py-4 rounded-2xl"
         >
           Back to home
         </Link>
@@ -273,7 +281,7 @@ function LeaderRow({ p, isMe }) {
   return (
     <li
       className={`flex justify-between px-3 py-2 rounded-lg ${
-        isMe ? "bg-white text-indigo-800 font-bold" : "bg-white/10"
+        isMe ? "bg-white text-ink font-bold" : "bg-white/10"
       }`}
     >
       <span className="truncate">
@@ -295,8 +303,8 @@ function RevealFeedback({ revealAnswer, totalScore }) {
       <div className="space-y-6">
         {noAnswer ? (
           <>
-            <p className="text-4xl font-bold text-indigo-100">⏰ No answer</p>
-            <p className="text-xl text-indigo-200">+0 pts this round</p>
+            <p className="text-4xl font-bold text-white/80">⏰ No answer</p>
+            <p className="text-xl text-white/70">+0 pts this round</p>
           </>
         ) : isCorrect ? (
           <>
@@ -306,14 +314,14 @@ function RevealFeedback({ revealAnswer, totalScore }) {
         ) : (
           <>
             <p className="text-5xl font-bold text-red-300">✗ Wrong</p>
-            <p className="text-xl text-indigo-200">+0 pts this round</p>
+            <p className="text-xl text-white/70">+0 pts this round</p>
           </>
         )}
         <div className="pt-6 border-t border-white/20">
-          <p className="text-indigo-200 text-sm uppercase tracking-wide">Your total</p>
+          <p className="text-white/70 text-sm uppercase tracking-wide">Your total</p>
           <p className="text-5xl font-bold mt-1">{totalScore}</p>
         </div>
-        <p className="text-indigo-100 text-sm pt-2">
+        <p className="text-white/80 text-sm pt-2">
           Next question coming up
           <WaitingDots />
         </p>
@@ -322,7 +330,10 @@ function RevealFeedback({ revealAnswer, totalScore }) {
   );
 }
 
-const OPTION_COLORS = ["bg-red-500", "bg-blue-500", "bg-yellow-500", "bg-green-600"];
+// All options share one neutral style; the letter (A–D) tells them apart.
+const OPTION_STYLE = "bg-white/10 border border-white/20 hover:bg-white/15";
+const LETTER_BADGE =
+  "shrink-0 w-12 h-12 rounded-xl bg-white text-ink grid place-items-center font-display text-2xl font-bold";
 
 function WaitingDots() {
   return (
@@ -330,7 +341,7 @@ function WaitingDots() {
       {[0, 150, 300].map((d) => (
         <span
           key={d}
-          className="w-1.5 h-1.5 rounded-full bg-indigo-100 animate-bounce"
+          className="w-1.5 h-1.5 rounded-full bg-white/80 animate-bounce"
           style={{ animationDelay: `${d}ms` }}
         />
       ))}
@@ -339,7 +350,6 @@ function WaitingDots() {
 }
 
 function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
-  const colors = OPTION_COLORS;
   const seconds = Math.ceil(timeLeft / 1000);
   const expired = timeLeft === 0;
 
@@ -349,12 +359,13 @@ function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
         <div className="space-y-6 w-full max-w-sm">
           <p className="text-2xl font-semibold">Answer locked in!</p>
           <div>
-            <p className="text-indigo-200 text-sm uppercase tracking-wide mb-2">You picked</p>
-            <div className={`${colors[myAnswer]} font-bold text-xl rounded-2xl p-4 shadow-lg`}>
+            <p className="text-white/70 text-sm uppercase tracking-wide mb-2">You picked</p>
+            <div className={`${OPTION_STYLE} font-bold text-xl rounded-2xl p-4 flex items-center gap-3 text-left`}>
+              <span className={LETTER_BADGE}>{"ABCD"[myAnswer]}</span>
               {q.options[myAnswer]}
             </div>
           </div>
-          <p className="text-indigo-100">
+          <p className="text-white/80">
             Waiting for the answer to be revealed
             <WaitingDots />
           </p>
@@ -368,7 +379,7 @@ function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
       <div className="flex-1 flex items-center justify-center text-center">
         <div className="space-y-3">
           <p className="text-4xl font-bold">⏰ Time's up!</p>
-          <p className="text-indigo-100">
+          <p className="text-white/80">
             Hang tight, the answer is coming up
             <WaitingDots />
           </p>
@@ -380,14 +391,15 @@ function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
   return (
     <div className="flex-1 flex flex-col gap-3">
       <p className="text-center text-3xl font-mono">{seconds}</p>
-      <p className="text-center text-indigo-100 text-sm mb-2">{q.q}</p>
+      <p className="text-center text-white/80 text-sm mb-2">{q.q}</p>
       <div className="flex-1 grid grid-cols-2 gap-3">
         {q.options.map((opt, i) => (
           <button
             key={i}
             onClick={() => onSubmit(i)}
-            className={`${colors[i]} font-bold text-xl rounded-2xl p-4 shadow-lg active:scale-95 transition`}
+            className={`${OPTION_STYLE} font-bold text-xl rounded-2xl p-4 active:scale-95 transition flex flex-col items-center justify-center gap-3`}
           >
+            <span className={LETTER_BADGE}>{"ABCD"[i]}</span>
             {opt}
           </button>
         ))}

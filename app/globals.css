@@ -1,26 +1,175 @@
 @import "tailwindcss";
 
+/*
+  Brain Build — "a sunny day in the park".
+  Rules this theme follows:
+  - The video sets the mood; information lives on solid white cards with dark
+    ink text (best contrast, readable from across a room).
+  - One brand colour (green, "build / grow") for primary actions; amber only
+    as a highlight (timer, winner). Neutrals are warm stone greys.
+  - Full-screen game moments (question, reveal) use a dark green shade over
+    the video with white text, like a stage.
+*/
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --ink: #1c2420;
+  --muted: #5f6b64;
+  --brand: #15803d;
+  --brand-strong: #166534;
+  --brand-soft: #dcfce7;
+  --sun: #f59e0b;
+  --sun-soft: #fef3c7;
+  --cream: #f7f5f0;
+  --line: #e7e5df;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-sun: var(--sun);
+  --color-sun-soft: var(--sun-soft);
+  --color-cream: var(--cream);
+  --color-line: var(--line);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-display: var(--font-fredoka);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  /* Phones get no video: a calm deep-green gradient instead. */
+  background: linear-gradient(165deg, #14532d 0%, #0f3d2c 50%, #0c2f2a 100%) fixed;
+  color: #fff;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+/* Even shade over the video, for full-screen game moments. */
+.stage {
+  background: linear-gradient(180deg, rgb(6 26 18 / 0.55), rgb(6 26 18 / 0.72));
+  color: #fff;
+}
+
+/* Hero shade: darker on the left where the text is, so the people in the
+   video stay visible on the right. */
+.stage-hero {
+  background:
+    linear-gradient(90deg, rgb(6 26 18 / 0.88) 0%, rgb(6 26 18 / 0.6) 45%, rgb(6 26 18 / 0.15) 100%),
+    linear-gradient(0deg, rgb(6 26 18 / 0.5), transparent 40%);
+  color: #fff;
+}
+
+/* Plain solid background with no video, for the player's game screen. */
+.stage-plain {
+  background: #0f2a22;
+  color: #fff;
+}
+
+/* Lighter shade for screens built around a white card. */
+.stage-soft {
+  background: linear-gradient(180deg, rgb(6 26 18 / 0.35), rgb(6 26 18 / 0.55));
+  color: #fff;
+}
+
+/* Solid white surface for information. */
+.card {
+  background: #fff;
+  color: var(--ink);
+  border-radius: 28px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 24px 60px -12px rgb(0 0 0 / 0.45);
+}
+
+/* Frosted glass, only for small labels on top of the video. */
+.glass {
+  background: rgb(255 255 255 / 0.14);
+  border: 1px solid rgb(255 255 255 / 0.22);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+/* Kept for in-game panels on the dark stage. */
+.panel {
+  background: rgb(255 255 255 / 0.1);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.text-shadow-soft {
+  text-shadow: 0 2px 16px rgb(0 0 0 / 0.4);
+}
+
+/* Buttons: one primary style, one secondary, used the same way everywhere. */
+.btn-primary {
+  background: var(--brand);
+  color: #fff;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.15) inset, 0 6px 16px -4px rgb(21 128 61 / 0.6);
+  transition: background-color 0.15s, transform 0.1s;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--brand-strong);
+}
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.btn-primary:disabled {
+  background: #a8b3ad;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background: rgb(255 255 255 / 0.14);
+  border: 1px solid rgb(255 255 255 / 0.4);
+  color: #fff;
+  backdrop-filter: blur(10px);
+  transition: background-color 0.15s;
+}
+.btn-secondary:hover {
+  background: rgb(255 255 255 / 0.24);
+}
+
+/* Text field on a white card. */
+.field {
+  background: var(--cream);
+  border: 1.5px solid var(--line);
+  color: var(--ink);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.field::placeholder {
+  color: #9aa39e;
+}
+.field:focus {
+  outline: none;
+  border-color: var(--brand);
+  background: #fff;
+}
+
+/* Visible keyboard focus everywhere. */
+:where(button, a, input):focus-visible {
+  outline: 3px solid var(--sun);
+  outline-offset: 2px;
+}
+
+/* Animations */
+@keyframes pop-in {
+  0% { transform: scale(0.7); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-pop-in {
+  animation: pop-in 0.25s ease-out both;
+}
+
+@keyframes live-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(34 197 94 / 0.6); }
+  50% { box-shadow: 0 0 0 6px rgb(34 197 94 / 0); }
+}
+.animate-live {
+  animation: live-pulse 1.8s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pop-in,
+  .animate-live {
+    animation: none;
+  }
 }

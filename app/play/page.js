@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
@@ -68,38 +69,67 @@ export default function JoinPage() {
   }
 
   return (
-    <main className="flex-1 flex items-center justify-center p-6 bg-gradient-to-br from-indigo-600 to-purple-700 text-white">
-      <form onSubmit={join} className="w-full max-w-sm space-y-4">
-        <h1 className="text-3xl font-bold text-center mb-6">Join a game</h1>
-        <input
-          ref={codeInputRef}
-          inputMode="text"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck="false"
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          placeholder="GAME CODE"
-          maxLength={6}
-          className="w-full text-center text-3xl font-mono tracking-widest bg-white text-indigo-900 px-4 py-4 rounded-2xl outline-none"
-        />
-        <input
-          ref={nameInputRef}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Your name"
-          maxLength={20}
-          className="w-full text-xl bg-white text-indigo-900 px-4 py-4 rounded-2xl outline-none"
-        />
-        {error && <p className="text-red-200 text-center text-sm">{error}</p>}
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full bg-white text-indigo-700 font-bold text-xl py-4 rounded-2xl shadow-lg disabled:opacity-50"
-        >
-          {busy ? "Joining..." : "Join"}
-        </button>
-      </form>
+    <main className="flex-1 flex flex-col stage-soft">
+      <header className="px-6 pt-6">
+        <Link href="/" className="inline-flex items-center gap-3">
+          <span className="w-10 h-10 rounded-2xl bg-white grid place-items-center text-xl shadow-lg">
+            🧠
+          </span>
+          <span className="font-display font-semibold text-xl text-shadow-soft">Brain Build</span>
+        </Link>
+      </header>
+      <div className="flex-1 flex items-center justify-center p-5">
+        <form onSubmit={join} className="card w-full max-w-sm p-7 space-y-5">
+          <div>
+            <h1 className="font-display font-semibold text-3xl">Join the game</h1>
+            <p className="text-muted mt-1">Enter the code on the host&apos;s screen.</p>
+          </div>
+          <div>
+            <label htmlFor="join-code" className="text-sm font-medium text-muted mb-1.5 block">
+              Game code
+            </label>
+            <input
+              id="join-code"
+              ref={codeInputRef}
+              inputMode="text"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck="false"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="ABC123"
+              maxLength={6}
+              className="field w-full h-16 px-4 rounded-2xl text-center text-3xl font-display font-semibold tracking-[0.25em]"
+            />
+          </div>
+          <div>
+            <label htmlFor="join-name" className="text-sm font-medium text-muted mb-1.5 block">
+              Your name
+            </label>
+            <input
+              id="join-name"
+              ref={nameInputRef}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="What should we call you?"
+              maxLength={20}
+              className="field w-full h-14 px-4 rounded-2xl text-lg"
+            />
+          </div>
+          {error && (
+            <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="btn-primary w-full h-14 rounded-2xl font-semibold text-lg"
+          >
+            {busy ? "Joining…" : "Join game →"}
+          </button>
+        </form>
+      </div>
     </main>
   );
 }
