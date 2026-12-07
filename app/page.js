@@ -55,6 +55,12 @@ export default function Home() {
               Host a game
             </Link>
           </p>
+          <p className="mt-2 text-white/80">
+            On your own?{" "}
+            <Link href="/solo" className="font-semibold text-white underline underline-offset-4 decoration-white/50 hover:decoration-white">
+              Play vs computer 🤖
+            </Link>
+          </p>
         </div>
       </div>
     </main>

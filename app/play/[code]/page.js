@@ -35,11 +35,15 @@ export default function PlayPage() {
   const [isHost, setIsHost] = useState(false);
   const [numQuestions, setNumQuestions] = useState(QUESTIONS_PER_GAME);
 
+  // How hard the computer players are, in "Play vs computer" games.
+  const [botLevel, setBotLevel] = useState(undefined);
+
   const { pause, resume, skipQuestion, restartGame, endGame } = useGameDriver({
     game,
     enabled: isHost,
     autoPlay: true,
     numQuestions,
+    botLevel,
   });
   // When this phone saw the current pause begin (to freeze its countdown).
   const pauseRef = useRef(null);
@@ -55,6 +59,7 @@ export default function PlayPage() {
     const savedCount = sessionStorage.getItem(`count-${code}`);
     if (savedCount) setNumQuestions(clampQuestionCount(savedCount));
     setIsHost(Boolean(sessionStorage.getItem(`host-${code}`)));
+    setBotLevel(sessionStorage.getItem(`bots-${code}`) || undefined);
     (async () => {
       const { data: g, error: gErr } = await supabase
         .from("games")
