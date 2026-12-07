@@ -8,6 +8,8 @@ create table if not exists games (
   status text not null default 'lobby',
   current_question int not null default -1,
   question_started_at timestamptz,
+  -- This game's questions, saved when it starts (see supabase-migration-2.sql).
+  questions jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -39,10 +41,26 @@ alter table answers enable row level security;
 drop policy if exists "public all games" on games;
 drop policy if exists "public all players" on players;
 drop policy if exists "public all answers" on answers;
+drop policy if exists "read answers" on answers;
+drop policy if exists "insert answers while question open" on answers;
+drop policy if exists "update answers" on answers;
+drop policy if exists "delete answers" on answers;
 
 create policy "public all games" on games for all using (true) with check (true);
 create policy "public all players" on players for all using (true) with check (true);
-create policy "public all answers" on answers for all using (true) with check (true);
+-- Answers: anyone can read and the host marks them, but a new answer is only
+-- accepted while its question is open (late answers are refused).
+create policy "read answers" on answers for select using (true);
+create policy "insert answers while question open" on answers for insert with check (
+  exists (
+    select 1 from games g
+    where g.id = answers.game_id
+      and g.status = 'question'
+      and g.current_question = answers.question_index
+  )
+);
+create policy "update answers" on answers for update using (true) with check (true);
+create policy "delete answers" on answers for delete using (true);
 
 -- Enable Realtime broadcasts on these tables.
 alter publication supabase_realtime add table games;

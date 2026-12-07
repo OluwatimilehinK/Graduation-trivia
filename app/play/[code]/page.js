@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -9,8 +9,10 @@ import {
   QUESTIONS_PER_GAME,
   clampQuestionCount,
   getQuestion,
+  getQuestionCount,
 } from "@/lib/questions";
 import { useGameDriver } from "@/lib/useGameDriver";
+import { HostPauseMenu, PauseButton, PausedOverlay } from "@/app/PauseControls";
 
 export default function PlayPage() {
   const router = useRouter();
@@ -24,12 +26,23 @@ export default function PlayPage() {
   const [revealAnswer, setRevealAnswer] = useState(null);
   const [error, setError] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
+  // A short, non-blocking message (e.g. "Couldn't send your answer").
+  const [notice, setNotice] = useState(null);
+  // When this phone started counting down the current question (see below).
+  const startRef = useRef({ key: null, at: 0 });
   // True when this browser created the game and is playing along. It then
   // also runs the game for everyone, in auto-play.
   const [isHost, setIsHost] = useState(false);
   const [numQuestions, setNumQuestions] = useState(QUESTIONS_PER_GAME);
 
-  useGameDriver({ game, enabled: isHost, autoPlay: true, numQuestions });
+  const { pause, resume, skipQuestion, restartGame, endGame } = useGameDriver({
+    game,
+    enabled: isHost,
+    autoPlay: true,
+    numQuestions,
+  });
+  // When this phone saw the current pause begin (to freeze its countdown).
+  const pauseRef = useRef(null);
 
   // Resolve player + initial game from code
   useEffect(() => {
@@ -98,6 +111,7 @@ export default function PlayPage() {
     if (game.status === "question") {
       setMyAnswer(null);
       setRevealAnswer(null);
+      setNotice(null);
       return;
     }
     if (game.status === "reveal" && playerId && game.current_question >= 0) {
@@ -113,40 +127,81 @@ export default function PlayPage() {
     }
   }, [game?.current_question, game?.status, playerId]);
 
-  // Countdown timer mirror
+  // Countdown (for display only: the host decides when a question closes).
+  // It counts from the moment this phone saw the question start, so a phone
+  // whose clock is wrong doesn't lose or gain time. Only when the page opens
+  // in the middle of a question (e.g. after a refresh) do we use the host's
+  // start time, kept within range.
+  // While the game is paused the countdown stands still, and on resume it
+  // carries on from where it stopped.
   useEffect(() => {
     if (!game || game.status !== "question" || !game.question_started_at) {
       setTimeLeft(0);
+      pauseRef.current = null;
+      // Back in the lobby (the host restarted): count question 1 afresh.
+      if (game?.status === "lobby") startRef.current = { key: "lobby", at: 0 };
       return;
     }
-    const startedAt = new Date(game.question_started_at).getTime();
-    const tick = () => {
-      const remaining = Math.max(
-        0,
-        QUESTION_DURATION_MS - (Date.now() - startedAt)
+    // Keyed on the question only: resuming moves `question_started_at`
+    // forward, which must not restart this phone's countdown.
+    const key = String(game.current_question);
+    if (startRef.current.key !== key) {
+      const firstLook = startRef.current.key === null;
+      let elapsed = 0;
+      if (firstLook) {
+        const until = game.paused_at ? new Date(game.paused_at).getTime() : Date.now();
+        const sinceHost = until - new Date(game.question_started_at).getTime();
+        if (sinceHost > 0 && sinceHost < QUESTION_DURATION_MS) elapsed = sinceHost;
+      }
+      startRef.current = { key, at: Date.now() - elapsed };
+      pauseRef.current = null;
+    }
+    if (game.paused_at) {
+      if (pauseRef.current === null) pauseRef.current = Date.now();
+      setTimeLeft(
+        Math.max(0, QUESTION_DURATION_MS - (pauseRef.current - startRef.current.at))
       );
-      setTimeLeft(remaining);
+      return;
+    }
+    if (pauseRef.current !== null) {
+      // Just resumed: don't count the paused time.
+      startRef.current.at += Date.now() - pauseRef.current;
+      pauseRef.current = null;
+    }
+    const tick = () => {
+      setTimeLeft(Math.max(0, QUESTION_DURATION_MS - (Date.now() - startRef.current.at)));
     };
     tick();
     const id = setInterval(tick, 200);
     return () => clearInterval(id);
-  }, [game?.status, game?.question_started_at]);
+  }, [game?.status, game?.current_question, game?.question_started_at, game?.paused_at]);
 
   async function submitAnswer(index) {
-    if (myAnswer !== null || !game || timeLeft === 0) return;
-    setMyAnswer(index);
-    const { error: insErr } = await supabase.from("answers").insert({
+    if (myAnswer !== null || !game || game.status !== "question" || game.paused_at) return;
+    const row = {
       game_id: game.id,
       player_id: playerId,
       question_index: game.current_question,
       answer_index: index,
       is_correct: false,
       points: 0,
-    });
-    if (insErr) {
-      setError(insErr.message);
-      setMyAnswer(null);
+    };
+    setMyAnswer(index);
+    setNotice(null);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const { error: insErr } = await supabase.from("answers").insert(row);
+      // Saved, or already saved (e.g. a retry after a slow connection).
+      if (!insErr || insErr.code === "23505") return;
+      // The database refused it because the question had already closed.
+      if (insErr.code === "42501") {
+        setNotice("Too late, that question had already closed.");
+        return;
+      }
+      if (attempt < 3) await new Promise((res) => setTimeout(res, 500 * attempt));
     }
+    // Still failing: let them try again rather than pretend it was saved.
+    setMyAnswer(null);
+    setNotice("Couldn't send your answer. Check your connection and tap again.");
   }
 
   if (error) {
@@ -166,13 +221,78 @@ export default function PlayPage() {
   }
 
   const currentQ = getQuestion(game);
+  // Progress through the game. The total is known from the questions saved
+  // with the game (or, on the host's own phone, from the count they picked).
+  const inRound = ["question", "locked", "reveal"].includes(game.status);
+  const questionNumber = game.current_question + 1;
+  const totalKnown = (Array.isArray(game.questions) && game.questions.length > 0) || isHost;
+  const totalQuestions = getQuestionCount(game, numQuestions);
+  const paused = Boolean(game.paused_at);
 
   return (
     <main className="flex-1 flex flex-col p-4 stage-plain">
-      <header className="flex justify-between items-center mb-4">
-        <span className="font-semibold text-lg">{me.name}</span>
-        <span className="font-mono text-xl bg-white/15 px-3 py-1 rounded-full">{me.score} pts</span>
+      <header className="flex justify-between items-center gap-3 mb-4">
+        <span className="font-semibold text-lg truncate">{me.name}</span>
+        <div className="flex items-center gap-2 shrink-0">
+          {isHost && inRound && (
+            <PauseButton
+              paused={paused}
+              disabled={game.status === "locked"}
+              pause={pause}
+              resume={resume}
+            />
+          )}
+          <span className="font-mono text-xl bg-white/15 px-3 py-1 rounded-full">{me.score} pts</span>
+        </div>
       </header>
+
+      {inRound && paused && (
+        <PausedOverlay>
+          {isHost && (
+            <HostPauseMenu
+              status={game.status}
+              isLast={game.current_question >= totalQuestions - 1}
+              resume={resume}
+              skipQuestion={skipQuestion}
+              restartGame={restartGame}
+              endGame={endGame}
+            />
+          )}
+        </PausedOverlay>
+      )}
+
+      {inRound && questionNumber > 0 && (
+        <div className="mb-4">
+          <p className="text-center text-sm font-semibold text-white/85 mb-2">
+            Question {questionNumber}
+            {totalKnown && <> of {totalQuestions}</>}
+          </p>
+          {totalKnown && (
+            <div
+              className="h-2 rounded-full bg-white/15 overflow-hidden"
+              role="progressbar"
+              aria-label="Game progress"
+              aria-valuemin={0}
+              aria-valuemax={totalQuestions}
+              aria-valuenow={questionNumber}
+            >
+              <div
+                className="h-full rounded-full bg-green-400 transition-[width] duration-500"
+                style={{ width: `${Math.min(100, (questionNumber / totalQuestions) * 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {notice && (
+        <p
+          role="alert"
+          className="mb-3 rounded-xl bg-amber-100 text-amber-900 px-4 py-2.5 text-sm font-medium text-center"
+        >
+          {notice}
+        </p>
+      )}
 
       {game.status === "lobby" && (
         <div className="flex-1 flex items-center justify-center text-center">
@@ -183,17 +303,24 @@ export default function PlayPage() {
         </div>
       )}
 
-      {game.status === "question" && currentQ && (
+      {(game.status === "question" || game.status === "locked") && currentQ && (
         <QuestionAnswer
           q={currentQ}
-          timeLeft={timeLeft}
+          timeLeft={game.status === "locked" ? 0 : timeLeft}
           myAnswer={myAnswer}
           onSubmit={submitAnswer}
         />
       )}
 
       {game.status === "reveal" && (
-        <RevealFeedback revealAnswer={revealAnswer} totalScore={me.score} />
+        <RevealFeedback
+          revealAnswer={
+            revealAnswer && !revealAnswer.skipped && currentQ
+              ? { ...revealAnswer, is_correct: revealAnswer.answer_index === currentQ.correctIndex }
+              : revealAnswer
+          }
+          totalScore={me.score}
+        />
       )}
 
       {game.status === "finished" && (
@@ -294,7 +421,19 @@ function LeaderRow({ p, isMe }) {
 }
 
 function RevealFeedback({ revealAnswer, totalScore }) {
-  const noAnswer = !revealAnswer || revealAnswer.skipped;
+  // Still fetching this round's answer: don't flash "No answer" meanwhile.
+  if (revealAnswer === null) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-center">
+        <p className="text-xl text-white/80">
+          Checking your answer
+          <WaitingDots />
+        </p>
+      </div>
+    );
+  }
+
+  const noAnswer = revealAnswer.skipped;
   const isCorrect = revealAnswer && revealAnswer.is_correct;
   const points = revealAnswer ? revealAnswer.points || 0 : 0;
 

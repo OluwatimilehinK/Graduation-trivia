@@ -6,12 +6,14 @@ import { useRouter } from "next/navigation";
 import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
 import { useGameDriver } from "@/lib/useGameDriver";
+import { HostPauseMenu, PauseButton, PausedOverlay } from "@/app/PauseControls";
 import {
   QUESTIONS,
   QUESTIONS_PER_GAME,
   QUESTION_COUNT_OPTIONS,
   REVEAL_DURATION_MS,
   getQuestion,
+  getQuestionCount,
 } from "@/lib/questions";
 
 function makeCode() {
@@ -34,8 +36,30 @@ export default function HostPage() {
   const hostPlays = hostName.trim().length > 0;
   // How many questions this game has, picked in the lobby.
   const [numQuestions, setNumQuestions] = useState(QUESTIONS_PER_GAME);
+  // True while "Restart game" runs (the game passes through the lobby briefly).
+  const [restarting, setRestarting] = useState(false);
 
-  const { players, answeredCount, timeLeft, startGame, nextStep } = useGameDriver({
+  async function handleRestart() {
+    setRestarting(true);
+    try {
+      return await restartGame();
+    } finally {
+      setRestarting(false);
+    }
+  }
+
+  const {
+    players,
+    answeredCount,
+    timeLeft,
+    startGame,
+    nextStep,
+    pause,
+    resume,
+    skipQuestion,
+    restartGame,
+    endGame,
+  } = useGameDriver({
     game,
     autoPlay: autoPlay || hostPlays,
     numQuestions,
@@ -76,11 +100,13 @@ export default function HostPage() {
     };
   }, [game?.id]);
 
-  async function handleStart() {
+  // `nameOverride` lets the "play along?" modal pass a name it just collected
+  // (state updates from setHostName would not be visible yet).
+  async function handleStart(nameOverride) {
     if (!game || starting) return;
     setStarting(true);
     try {
-      const name = hostName.trim().slice(0, 20);
+      const name = (nameOverride ?? hostName).trim().slice(0, 20);
       if (!name) {
         await startGame();
         return;
@@ -126,11 +152,46 @@ export default function HostPage() {
   }
 
   const currentQ = getQuestion(game);
+  // The saved game knows its own length once it has started.
+  const totalQuestions = getQuestionCount(game, numQuestions);
+  const inRound = ["question", "locked", "reveal"].includes(game.status);
+  const paused = Boolean(game.paused_at);
 
   return (
     <main className={`flex-1 flex flex-col p-4 sm:p-5 md:p-8 ${game.status === "lobby" ? "stage-soft" : "stage"}`}>
       <div className="max-w-6xl w-full mx-auto flex-1 flex flex-col gap-6">
-        {game.status === "lobby" && (
+        {inRound && (
+          <div className="flex justify-end -mb-2">
+            {/* Pausing is skipped in the brief moment answers are being marked. */}
+            <PauseButton
+              paused={paused}
+              disabled={game.status === "locked"}
+              pause={pause}
+              resume={resume}
+            />
+          </div>
+        )}
+
+        {inRound && paused && (
+          <PausedOverlay>
+            <HostPauseMenu
+              status={game.status}
+              isLast={game.current_question >= totalQuestions - 1}
+              resume={resume}
+              skipQuestion={skipQuestion}
+              restartGame={handleRestart}
+              endGame={endGame}
+            />
+          </PausedOverlay>
+        )}
+
+        {restarting && game.status === "lobby" && (
+          <div className="flex-1 flex items-center justify-center text-center">
+            <p className="font-display font-semibold text-3xl">↺ Restarting the game…</p>
+          </div>
+        )}
+
+        {game.status === "lobby" && !restarting && (
           <Lobby
             game={game}
             players={players}
@@ -145,10 +206,10 @@ export default function HostPage() {
           />
         )}
 
-        {game.status === "question" && currentQ && (
+        {(game.status === "question" || game.status === "locked") && currentQ && (
           <QuestionView
             game={game}
-            numQuestions={numQuestions}
+            numQuestions={totalQuestions}
             q={currentQ}
             timeLeft={timeLeft}
             answeredCount={answeredCount}
@@ -161,9 +222,9 @@ export default function HostPage() {
           <RevealView
             q={currentQ}
             players={players}
-            isLast={game.current_question === numQuestions - 1}
+            isLast={game.current_question === totalQuestions - 1}
             autoPlay={autoPlay}
-            revealKey={game.current_question}
+            revealKey={`${game.current_question}|${game.paused_at}`}
             onNext={nextStep}
           />
         )}
@@ -207,7 +268,8 @@ function Lobby({
   // Scanning this opens the join page with the code already filled in.
   const qrUrl = `${origin}/play?code=${game.code}`;
   const hostPlays = hostName.trim().length > 0;
-  const canStart = players.length > 0 || hostPlays;
+  // Shown when Start is pressed without a name: play along, or just host?
+  const [askName, setAskName] = useState(false);
   // Players come back sorted by score; list them in the order they joined.
   const joined = [...players].sort(
     (a, b) => new Date(a.created_at) - new Date(b.created_at)
@@ -379,14 +441,110 @@ function Lobby({
           )}
 
           <button
-            onClick={onStart}
-            disabled={!canStart || starting}
+            onClick={() => (hostPlays ? onStart() : setAskName(true))}
+            disabled={starting}
             className="btn-primary h-12 px-8 rounded-xl font-semibold text-lg whitespace-nowrap"
           >
             {starting ? "Starting…" : hostPlays ? "Start & play →" : "Start game →"}
           </button>
         </div>
       </section>
+      </div>
+
+      {askName && (
+        <PlayAlongModal
+          canHostAlone={players.length > 0}
+          starting={starting}
+          onClose={() => setAskName(false)}
+          onPlay={(name) => {
+            setHostName(name);
+            onStart(name);
+          }}
+          onHostAlone={() => onStart("")}
+        />
+      )}
+    </div>
+  );
+}
+
+// Asks a host who left the name blank whether they meant to play along.
+function PlayAlongModal({ canHostAlone, starting, onClose, onPlay, onHostAlone }) {
+  const [name, setName] = useState("");
+  const trimmed = name.trim();
+
+  // Escape closes the modal (unless the game is already starting).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && !starting) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, starting]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center p-4 bg-black/60 backdrop-blur-sm animate-pop-in"
+      onClick={() => !starting && onClose()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="play-along-title"
+        className="card w-full max-w-md p-6 sm:p-8"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="text-4xl mb-3" aria-hidden="true">🎮</p>
+        <h2 id="play-along-title" className="font-display font-semibold text-2xl">
+          Want to play along?
+        </h2>
+        <p className="text-muted mt-2">
+          You haven't added your name, so you'll only host this game. Add your
+          name to play on this device too, or carry on hosting.
+        </p>
+
+        <form
+          className="mt-6 space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (trimmed && !starting) onPlay(trimmed);
+          }}
+        >
+          <label htmlFor="modal-host-name" className="text-sm font-medium text-muted block">
+            Your name
+          </label>
+          <input
+            id="modal-host-name"
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Timi"
+            maxLength={20}
+            className="field w-full h-12 px-4 rounded-xl text-base"
+          />
+          <button
+            type="submit"
+            disabled={!trimmed || starting}
+            className="btn-primary w-full h-12 rounded-xl font-semibold text-lg"
+          >
+            {starting ? "Starting…" : "Join & start →"}
+          </button>
+        </form>
+
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={onHostAlone}
+            disabled={!canHostAlone || starting}
+            className="w-full h-12 rounded-xl font-semibold border border-line text-ink hover:bg-cream transition disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+          >
+            Just host
+          </button>
+          {!canHostAlone && (
+            <p className="text-sm text-muted text-center mt-2">
+              No one has joined yet, so add your name to start.
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );
