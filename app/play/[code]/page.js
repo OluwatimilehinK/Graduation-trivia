@@ -509,10 +509,19 @@ function QuestionAnswer({ q, timeLeft, myAnswer, onSubmit }) {
               {q.options[myAnswer]}
             </div>
           </div>
-          <p className="text-white/80">
-            Waiting for the answer to be revealed
-            <WaitingDots />
-          </p>
+          {seconds > 0 ? (
+            <div className="space-y-1">
+              <p className="text-white/80">
+                Answer revealed in <span className="font-mono font-semibold text-white">{seconds}s</span>
+              </p>
+              <p className="text-white/60 text-sm">or sooner, once everyone has answered</p>
+            </div>
+          ) : (
+            <p className="text-white/80">
+              Waiting for the answer to be revealed
+              <WaitingDots />
+            </p>
+          )}
         </div>
       </div>
     );
